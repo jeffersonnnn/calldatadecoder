@@ -1,19 +1,82 @@
+# Foundry configuration for calldatadecoder
+# https://book.getfoundry.sh/reference/config/
+
 [profile.default]
 src = "src"
 out = "out"
 libs = ["lib"]
 test = "test"
-solc_version = "0.8.24"
-optimizer = true
-optimizer_runs = 10000
-gas_reports = ["CalldataDecoder"]
+cache_path = "cache"
 
-[fuzz]
-runs = 1000
+# Compiler
+solc_version = "0.8.24"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 10_000
+via_ir = false
+bytecode_hash = "none"
+cbor_metadata = false
+
+# The reader relies on inline assembly for unchecked word loads; keep
+# warnings visible but do not fail builds on unreachable-code lints.
+deny_warnings = false
+ignored_error_codes = ["license", "code-size"]
+
+# Testing
+verbosity = 2
+ffi = false
+fs_permissions = [{ access = "read", path = "./test/fixtures" }]
+
+# Gas reporting for the decoder entrypoints and the reader library.
+# Used to compare PackedReader against abi.decode baselines.
+gas_reports = ["CalldataDecoder", "PackedReaderHarness", "AbiDecodeBaseline"]
+
+[profile.default.fuzz]
+runs = 512
+max_test_rejects = 131_072
+seed = "0xca11da7a"
+dictionary_weight = 40
+include_storage = true
+include_push_bytes = true
+
+[profile.default.invariant]
+runs = 128
+depth = 32
+fail_on_revert = false
+
+# Heavier fuzzing for CI: run with FOUNDRY_PROFILE=ci forge test
+[profile.ci]
+verbosity = 3
+
+[profile.ci.fuzz]
+runs = 10_000
+max_test_rejects = 1_000_000
+
+[profile.ci.invariant]
+runs = 512
+depth = 64
+
+# Unoptimized build to sanity-check assembly paths behave identically
+# regardless of optimizer settings: FOUNDRY_PROFILE=unoptimized forge test
+[profile.unoptimized]
+optimizer = false
+
+# Snapshot profile used for stable gas benchmarks in .gas-snapshot
+[profile.bench]
+optimizer_runs = 1_000_000
+
+[profile.bench.fuzz]
+runs = 256
+seed = "0xbe7c4"
 
 [fmt]
-line_length = 100
+line_length = 110
 tab_width = 4
 bracket_spacing = false
-
-# See https://book.getfoundry.sh/reference/config/ for more options
+int_types = "long"
+multiline_func_header = "attributes_first"
+quote_style = "double"
+number_underscore = "thousands"
+sort_imports = true
+wrap_comments = false
+ignore = ["lib/**"]
