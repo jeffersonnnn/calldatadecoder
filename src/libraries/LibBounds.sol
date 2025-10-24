@@ -1,37 +1,35 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {OutOfBounds} from "../errors/DecoderErrors.sol";
+
 /// @title LibBounds
-/// @notice Overflow-safe bounds checks shared by the cursor reader and the
-///         schema validator. Keeping them here means every decoding path
-///         applies the same rules.
+/// @notice Overflow-safe range checks for packed buffers.
+/// @dev All checks are expressed as `size <= length && offset <= length - size`,
+///      which avoids computing `offset + size` and therefore cannot overflow.
 library LibBounds {
-    /// @notice Thrown when a read of `size` bytes at `offset` would exceed `length`.
-    error ReadOutOfBounds(uint256 offset, uint256 size, uint256 length);
+    /// @notice Returns true if `[offset, offset + size)` fits within `length`.
+    function fits(uint256 offset, uint256 size, uint256 length) internal pure returns (bool) {
+        return size <= length && offset <= length - size;
+    }
 
-    /// @notice Thrown when a fixed-width read is requested with a width outside 1..32.
-    error InvalidWidth(uint256 width);
+    /// @notice Reverts with `OutOfBounds` if the range does not fit within `length`.
+    function check(uint256 offset, uint256 size, uint256 length) internal pure {
+        if (!fits(offset, size, length)) {
+            revert OutOfBounds(offset, size, length);
+        }
+    }
 
-    /// @notice Ensures `size` bytes can be read at `offset` from a buffer of `length` bytes.
-    /// @return end The offset immediately after the read (offset + size).
-    function requireReadable(uint256 offset, uint256 size, uint256 length) internal pure returns (uint256 end) {
+    /// @notice Checks the range and returns the exclusive end offset.
+    /// @dev Addition is unchecked because `check` guarantees `offset + size <= length`.
+    function checkedEnd(uint256 offset, uint256 size, uint256 length) internal pure returns (uint256 end) {
+        check(offset, size, length);
         unchecked {
             end = offset + size;
         }
-        if (end < offset || end > length) {
-            revert ReadOutOfBounds(offset, size, length);
-        }
     }
 
-    /// @notice Ensures a fixed-width word read uses a width between 1 and 32 bytes.
-    function requireWidth(uint256 width) internal pure {
-        if (width == 0 || width > 32) {
-            revert InvalidWidth(width);
-        }
-    }
-
-    /// @notice Number of unread bytes left after `offset`. Returns zero if the
-    ///         offset is already at or past the end of the buffer.
+    /// @notice Bytes remaining after `offset`, or zero if `offset` is past the end.
     function remaining(uint256 offset, uint256 length) internal pure returns (uint256) {
         unchecked {
             return offset >= length ? 0 : length - offset;
