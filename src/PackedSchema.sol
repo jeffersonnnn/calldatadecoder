@@ -1,82 +1,82 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {UnknownFieldType, LengthMismatch, EmptySchema, FieldIndexOutOfRange} from "./errors/DecoderErrors.sol";
+import {FieldKind, FieldKindLib} from "./types/FieldKind.sol";
 
 /// @title PackedSchema
-/// @notice Describes the expected layout of a packed calldata blob.
-/// @dev A schema is a `bytes` value in which every byte is a field tag.
-///      For example, `hex"010205"` describes a payload laid out as
-///      `uint8 | uint16 | address`, i.e. 1 + 2 + 20 = 23 bytes.
-///      Tag `0x00` is intentionally reserved as invalid so zeroed memory
-///      is never mistaken for a valid descriptor.
+/// @notice Validates and decodes packed payloads against a compact schema
+///         descriptor. A schema is a byte string where each byte is the raw
+///         value of a FieldKind, describing the payload layout in order.
+/// @dev Decoded values are returned as right-aligned words for numeric and
+///      address kinds, and as raw words for Bytes32, mirroring how abi.decode
+///      would place them on the stack.
 library PackedSchema {
-    uint8 internal constant UINT8 = 0x01;
-    uint8 internal constant UINT16 = 0x02;
-    uint8 internal constant UINT32 = 0x03;
-    uint8 internal constant UINT256 = 0x04;
-    uint8 internal constant ADDRESS = 0x05;
-    uint8 internal constant BYTES32 = 0x06;
+    using FieldKindLib for FieldKind;
 
-    /// @notice Returns the packed byte width for a field tag.
-    /// @param tag Field tag from a schema descriptor.
-    /// @return size Number of bytes the field occupies in a packed payload.
-    function fieldSize(uint8 tag) internal pure returns (uint256 size) {
-        if (tag == UINT8) return 1;
-        if (tag == UINT16) return 2;
-        if (tag == UINT32) return 4;
-        if (tag == UINT256) return 32;
-        if (tag == ADDRESS) return 20;
-        if (tag == BYTES32) return 32;
-        revert UnknownFieldType(tag);
-    }
+    /// @notice Maximum number of fields a single schema may describe.
+    uint256 internal constant MAX_FIELDS = 64;
 
-    /// @notice Number of fields described by a schema.
-    function fieldCount(bytes memory schema) internal pure returns (uint256) {
-        return schema.length;
-    }
+    error EmptySchema();
+    error SchemaTooLong(uint256 fields, uint256 maxFields);
+    error LengthMismatch(uint256 expected, uint256 actual);
 
-    /// @notice Returns the tag of the field at `index`.
-    function fieldAt(bytes memory schema, uint256 index) internal pure returns (uint8) {
-        if (index >= schema.length) revert FieldIndexOutOfRange(index, schema.length);
-        return uint8(schema[index]);
-    }
-
-    /// @notice Computes the total payload length implied by a schema.
-    /// @dev Reverts on an empty schema or any unknown tag.
+    /// @notice Computes the total packed length implied by a schema.
     function expectedLength(bytes memory schema) internal pure returns (uint256 total) {
         uint256 n = schema.length;
         if (n == 0) revert EmptySchema();
-        for (uint256 i; i < n;) {
-            total += fieldSize(uint8(schema[i]));
+        if (n > MAX_FIELDS) revert SchemaTooLong(n, MAX_FIELDS);
+
+        for (uint256 i; i < n; ) {
+            total += FieldKindLib.fromByte(uint8(schema[i])).size();
             unchecked {
                 ++i;
             }
         }
     }
 
-    /// @notice Computes the byte offset at which field `index` begins.
-    function fieldOffset(bytes memory schema, uint256 index) internal pure returns (uint256 offset) {
-        if (index >= schema.length) revert FieldIndexOutOfRange(index, schema.length);
-        for (uint256 i; i < index;) {
-            offset += fieldSize(uint8(schema[i]));
+    /// @notice Reverts unless `payload` has exactly the length described by `schema`.
+    function validate(bytes memory schema, bytes memory payload) internal pure {
+        uint256 expected = expectedLength(schema);
+        if (payload.length != expected) revert LengthMismatch(expected, payload.length);
+    }
+
+    /// @notice Non-reverting variant of `validate` for well-formed schemas.
+    /// @dev Still reverts if the schema itself is malformed.
+    function isValid(bytes memory schema, bytes memory payload) internal pure returns (bool) {
+        return payload.length == expectedLength(schema);
+    }
+
+    /// @notice Returns a stable identifier for a schema descriptor.
+    function id(bytes memory schema) internal pure returns (bytes32) {
+        return keccak256(schema);
+    }
+
+    /// @notice Validates `payload` against `schema` and decodes every field.
+    /// @return values One word per schema field, in schema order.
+    function decode(bytes memory schema, bytes memory payload)
+        internal
+        pure
+        returns (bytes32[] memory values)
+    {
+        validate(schema, payload);
+
+        uint256 n = schema.length;
+        values = new bytes32[](n);
+        uint256 offset;
+
+        for (uint256 i; i < n; ) {
+            uint256 width = FieldKind(uint8(schema[i])).size();
+            bytes32 word;
+            assembly {
+                // Load a full word at the field start, then shift the field
+                // down so it is right-aligned. For 32-byte fields the shift is 0.
+                word := shr(sub(256, shl(3, width)), mload(add(add(payload, 0x20), offset)))
+            }
+            values[i] = word;
             unchecked {
+                offset += width;
                 ++i;
             }
         }
-    }
-
-    /// @notice Validates that a payload of `payloadLength` bytes matches the schema exactly.
-    /// @return expected The schema's expected payload length.
-    function validate(bytes memory schema, uint256 payloadLength) internal pure returns (uint256 expected) {
-        expected = expectedLength(schema);
-        if (expected != payloadLength) revert LengthMismatch(expected, payloadLength);
-    }
-
-    /// @notice Non-reverting variant of {validate}.
-    /// @dev Still reverts on malformed schemas (empty or unknown tags), since
-    ///      those indicate a programming error rather than bad input.
-    function matches(bytes memory schema, uint256 payloadLength) internal pure returns (bool) {
-        return expectedLength(schema) == payloadLength;
     }
 }

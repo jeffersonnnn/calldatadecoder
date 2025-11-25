@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-/// @title FieldKind
-/// @notice Enumerates the primitive field types that can appear in a packed
-///         calldata blob. Shared by the cursor reader, the schema validator,
-///         and the external decoder contract.
+/// @notice Primitive field kinds supported by packed payload schemas.
+/// @dev The numeric value of each kind is its on-the-wire schema byte, so
+///      the order of members MUST NOT change once schemas are published.
 enum FieldKind {
     Uint8,
     Uint16,
@@ -15,13 +14,16 @@ enum FieldKind {
 }
 
 /// @title FieldKindLib
-/// @notice Helpers for reasoning about the on-wire size of each FieldKind.
+/// @notice Helpers for working with FieldKind values inside schema descriptors.
 library FieldKindLib {
-    /// @notice Returns the number of bytes a field of `kind` occupies in a
-    ///         tightly packed payload.
-    /// @dev Out-of-range enum values cannot reach this function because the
-    ///      compiler inserts a conversion check (Panic 0x21).
-    function width(FieldKind kind) internal pure returns (uint256) {
+    /// @notice Thrown when a schema byte does not map to a known FieldKind.
+    error UnknownFieldKind(uint8 raw);
+
+    /// @notice Highest valid raw value for a FieldKind.
+    uint8 internal constant MAX_KIND = uint8(FieldKind.Bytes32);
+
+    /// @notice Returns the packed byte width of a field kind.
+    function size(FieldKind kind) internal pure returns (uint256) {
         if (kind == FieldKind.Uint8) return 1;
         if (kind == FieldKind.Uint16) return 2;
         if (kind == FieldKind.Uint32) return 4;
@@ -30,17 +32,11 @@ library FieldKindLib {
         return 32;
     }
 
-    /// @notice Sums the widths of a sequence of field kinds, giving the exact
-    ///         byte length a payload described by `kinds` must have.
-    function totalWidth(FieldKind[] memory kinds) internal pure returns (uint256 total) {
-        uint256 len = kinds.length;
-        for (uint256 i; i < len; ) {
-            total += width(kinds[i]);
-            unchecked {
-                ++i;
-            }
-        }
+    /// @notice Safely converts a raw schema byte into a FieldKind.
+    /// @dev Casting an out-of-range integer to an enum panics; this reverts
+    ///      with a descriptive custom error instead.
+    function fromByte(uint8 raw) internal pure returns (FieldKind) {
+        if (raw > MAX_KIND) revert UnknownFieldKind(raw);
+        return FieldKind(raw);
     }
 }
-
-using FieldKindLib for FieldKind global;
