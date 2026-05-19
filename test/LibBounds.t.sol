@@ -3,20 +3,20 @@ pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
 import {LibBounds} from "../src/libraries/LibBounds.sol";
-import {OutOfBounds, CursorOverflow} from "../src/errors/DecoderErrors.sol";
 
-/// @dev External wrapper so reverts happen in a separate call frame for vm.expectRevert.
+/// @dev External wrapper so reverts from internal library calls occur one call frame deeper,
+///      which `vm.expectRevert` requires.
 contract LibBoundsHarness {
-    function check(uint256 length, uint256 offset, uint256 size) external pure {
-        LibBounds.check(length, offset, size);
+    function checkRead(uint256 offset, uint256 size, uint256 length) external pure {
+        LibBounds.checkRead(offset, size, length);
     }
 
-    function inBounds(uint256 length, uint256 offset, uint256 size) external pure returns (bool) {
-        return LibBounds.inBounds(length, offset, size);
+    function end(uint256 offset, uint256 size, uint256 length) external pure returns (uint256) {
+        return LibBounds.end(offset, size, length);
     }
 
-    function advance(uint256 offset, uint256 size) external pure returns (uint256) {
-        return LibBounds.advance(offset, size);
+    function checkExactLength(uint256 expected, uint256 actual) external pure {
+        LibBounds.checkExactLength(expected, actual);
     }
 }
 
@@ -27,49 +27,81 @@ contract LibBoundsTest is Test {
         harness = new LibBoundsHarness();
     }
 
-    function test_check_exactFit() public view {
-        harness.check(32, 0, 32);
-        harness.check(32, 31, 1);
-        harness.check(32, 32, 0);
+    function test_inBounds_exactFit() public pure {
+        assertTrue(LibBounds.inBounds(0, 32, 32));
+        assertTrue(LibBounds.inBounds(12, 20, 32));
+        assertTrue(LibBounds.inBounds(32, 0, 32));
     }
 
-    function test_check_revertsOnePastEnd() public {
-        vm.expectRevert(abi.encodeWithSelector(OutOfBounds.selector, uint256(31), uint256(2), uint256(32)));
-        harness.check(32, 31, 2);
+    function test_inBounds_oneBytePastEnd() public pure {
+        assertFalse(LibBounds.inBounds(13, 20, 32));
+        assertFalse(LibBounds.inBounds(0, 33, 32));
+        assertFalse(LibBounds.inBounds(33, 0, 32));
     }
 
-    /// @dev Regression: offset + size previously wrapped to 1 and passed the check.
-    function test_check_revertsWhenSumWraps() public {
+    function test_end_returnsNextOffset() public view {
+        assertEq(harness.end(4, 20, 64), 24);
+        assertEq(harness.end(0, 0, 0), 0);
+    }
+
+    /// @notice Regression: an offset near type(uint256).max used to wrap `offset + size`
+    ///         to a small value and slip through the bounds check.
+    function test_checkRead_revertsOnOverflowingOffset() public {
+        uint256 offset = type(uint256).max - 1;
+        uint256 size = 32;
+        uint256 length = 64;
+
+        vm.expectRevert(abi.encodeWithSelector(LibBounds.OutOfBounds.selector, offset, size, length));
+        harness.checkRead(offset, size, length);
+    }
+
+    function test_end_revertsOnOverflowingOffset() public {
         uint256 offset = type(uint256).max;
-        vm.expectRevert(abi.encodeWithSelector(OutOfBounds.selector, offset, uint256(2), uint256(10)));
-        harness.check(10, offset, 2);
+        uint256 size = 1;
+        uint256 length = 0;
+
+        vm.expectRevert(abi.encodeWithSelector(LibBounds.OutOfBounds.selector, offset, size, length));
+        harness.end(offset, size, length);
     }
 
-    /// @dev Regression: huge size with small offset must not wrap either.
-    function test_check_revertsWhenSizeWraps() public {
-        uint256 size = type(uint256).max;
-        vm.expectRevert(abi.encodeWithSelector(OutOfBounds.selector, uint256(5), size, uint256(10)));
-        harness.check(10, 5, size);
+    function test_checkRead_revertsOnHugeSize() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(LibBounds.OutOfBounds.selector, uint256(0), type(uint256).max, uint256(32))
+        );
+        harness.checkRead(0, type(uint256).max, 32);
     }
 
-    function test_advance_revertsOnOverflow() public {
-        vm.expectRevert(abi.encodeWithSelector(CursorOverflow.selector, type(uint256).max, uint256(1)));
-        harness.advance(type(uint256).max, 1);
+    function test_remaining() public pure {
+        assertEq(LibBounds.remaining(0, 32), 32);
+        assertEq(LibBounds.remaining(31, 32), 1);
+        assertEq(LibBounds.remaining(32, 32), 0);
+        assertEq(LibBounds.remaining(type(uint256).max, 32), 0);
     }
 
-    function testFuzz_inBounds_matchesReference(uint256 length, uint256 offset, uint256 size) public view {
+    function test_checkExactLength_reverts() public {
+        vm.expectRevert(abi.encodeWithSelector(LibBounds.LengthMismatch.selector, uint256(53), uint256(52)));
+        harness.checkExactLength(53, 52);
+    }
+
+    /// @notice The library must agree with a reference computed in full 512-bit-safe form.
+    function testFuzz_inBounds_matchesReference(uint256 offset, uint256 size, uint256 length) public pure {
         bool expected;
-        if (offset <= length) {
-            expected = size <= length - offset;
+        if (size <= length) {
+            expected = offset <= length - size;
         }
-        assertEq(harness.inBounds(length, offset, size), expected);
+        assertEq(LibBounds.inBounds(offset, size, length), expected);
     }
 
-    function testFuzz_check_agreesWithInBounds(uint64 length, uint256 offset, uint256 size) public {
-        bool ok = harness.inBounds(length, offset, size);
-        if (!ok) {
-            vm.expectRevert(abi.encodeWithSelector(OutOfBounds.selector, offset, size, uint256(length)));
-        }
-        harness.check(length, offset, size);
+    function testFuzz_end_neverExceedsLength(uint256 offset, uint256 size, uint256 length) public view {
+        vm.assume(LibBounds.inBounds(offset, size, length));
+        uint256 next = harness.end(offset, size, length);
+        assertLe(next, length);
+        assertEq(next - offset, size);
+    }
+
+    function testFuzz_checkRead_revertsWhenOutOfBounds(uint256 offset, uint256 size, uint256 length) public {
+        vm.assume(!LibBounds.inBounds(offset, size, length));
+        vm.expectRevert(abi.encodeWithSelector(LibBounds.OutOfBounds.selector, offset, size, length));
+        harness.checkRead(offset, size, length);
     }
 }
