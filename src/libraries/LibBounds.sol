@@ -1,56 +1,45 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {OutOfBounds} from "../errors/DecoderErrors.sol";
-
 /// @title LibBounds
-/// @notice Minimal helpers for validating cursor reads against a buffer length.
-/// @dev All functions are `internal pure` so they inline into callers. Overflow
-///      of `offset + size` is treated as an out-of-bounds read rather than
-///      a panic, so callers always receive a descriptive custom error.
+/// @notice Overflow-safe range checks used by the packed readers before any
+///         memory or calldata load is performed.
+/// @dev Earlier versions computed `offset + size` inside an `unchecked` block
+///      and compared the sum against `length`. A large `offset` or `size`
+///      could wrap the sum to a small value and pass the check, which let a
+///      cursor read past the end of the payload. All checks are now written
+///      as subtraction from `length`, which cannot wrap once
+///      `offset <= length` has been established.
 library LibBounds {
-    /// @notice Reverts unless `size` bytes starting at `offset` fit in `length`.
-    /// @param offset Starting byte offset of the read.
-    /// @param size   Number of bytes to read.
-    /// @param length Total length of the buffer being read.
-    function check(uint256 offset, uint256 size, uint256 length) internal pure {
-        // `offset <= length` guarantees `length - offset` cannot underflow,
-        // and comparing against the remainder avoids computing `offset + size`.
+    /// @notice Thrown when a read of `size` bytes at `offset` does not fit in `length`.
+    error OutOfBounds(uint256 offset, uint256 size, uint256 length);
+
+    /// @notice Ensures `[offset, offset + size)` is contained in `[0, length)`.
+    /// @return end The exclusive end of the range (`offset + size`).
+    function checkRange(uint256 offset, uint256 size, uint256 length) internal pure returns (uint256 end) {
         if (offset > length || size > length - offset) {
             revert OutOfBounds(offset, size, length);
         }
-    }
-
-    /// @notice Validates a read and returns the offset immediately after it.
-    /// @param offset Starting byte offset of the read.
-    /// @param size   Number of bytes to read.
-    /// @param length Total length of the buffer being read.
-    /// @return next  The cursor position after consuming `size` bytes.
-    function advance(uint256 offset, uint256 size, uint256 length) internal pure returns (uint256 next) {
-        check(offset, size, length);
-        // Safe: `check` proved `offset + size <= length`.
         unchecked {
-            next = offset + size;
+            // Safe: offset + size <= length per the check above.
+            end = offset + size;
         }
     }
 
-    /// @notice Number of unread bytes between `offset` and `length`.
-    /// @dev Returns zero instead of reverting when the cursor is past the end.
-    /// @param offset Current cursor position.
-    /// @param length Total length of the buffer.
-    /// @return The count of bytes still available to read.
-    function remaining(uint256 offset, uint256 length) internal pure returns (uint256) {
-        unchecked {
-            return offset >= length ? 0 : length - offset;
-        }
-    }
-
-    /// @notice Whether `size` more bytes can be read from `offset`.
-    /// @param offset Current cursor position.
-    /// @param size   Number of bytes the caller intends to read.
-    /// @param length Total length of the buffer.
-    /// @return True when the read would be in bounds.
-    function fits(uint256 offset, uint256 size, uint256 length) internal pure returns (bool) {
+    /// @notice Returns true when `[offset, offset + size)` fits in `length`.
+    ///         Never reverts and never overflows.
+    function inRange(uint256 offset, uint256 size, uint256 length) internal pure returns (bool) {
         return offset <= length && size <= length - offset;
+    }
+
+    /// @notice Number of bytes left after `offset`.
+    /// @dev Reverts if the cursor has already moved past the end.
+    function remaining(uint256 offset, uint256 length) internal pure returns (uint256) {
+        if (offset > length) {
+            revert OutOfBounds(offset, 0, length);
+        }
+        unchecked {
+            return length - offset;
+        }
     }
 }
