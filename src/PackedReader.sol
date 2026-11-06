@@ -5,10 +5,11 @@ import {LibBounds} from "./libraries/LibBounds.sol";
 import {LibLoad} from "./libraries/LibLoad.sol";
 
 /// @title PackedReader
-/// @notice Cursor-based sequential reader for tightly packed byte blobs.
-/// @dev Every read goes through `_advance`, which performs the bounds check
-///      once and moves the cursor. The actual memory access is delegated to
-///      LibLoad so this library contains no inline assembly of its own.
+/// @notice Cursor-based reader that sequentially extracts fixed-width values
+///         from a tightly packed (`abi.encodePacked`-style) byte buffer.
+/// @dev Every typed reader funnels through `_readUint`, which performs a
+///      single bounds check and a single word load. This keeps the gas
+///      profile uniform across widths and leaves one place to audit.
 library PackedReader {
     struct Reader {
         bytes data;
@@ -20,45 +21,6 @@ library PackedReader {
         r.data = data;
     }
 
-    /// @dev Validates that `size` bytes remain, advances the cursor and
-    ///      returns the offset the read should start at.
-    function _advance(Reader memory r, uint256 size) private pure returns (uint256 offset) {
-        offset = r.cursor;
-        LibBounds.check(r.data.length, offset, size);
-        unchecked {
-            r.cursor = offset + size;
-        }
-    }
-
-    function readUint8(Reader memory r) internal pure returns (uint8) {
-        return uint8(LibLoad.loadUint(r.data, _advance(r, 1), 1));
-    }
-
-    function readUint16(Reader memory r) internal pure returns (uint16) {
-        return uint16(LibLoad.loadUint(r.data, _advance(r, 2), 2));
-    }
-
-    function readUint32(Reader memory r) internal pure returns (uint32) {
-        return uint32(LibLoad.loadUint(r.data, _advance(r, 4), 4));
-    }
-
-    function readUint256(Reader memory r) internal pure returns (uint256) {
-        return uint256(LibLoad.loadWord(r.data, _advance(r, 32)));
-    }
-
-    function readAddress(Reader memory r) internal pure returns (address) {
-        return LibLoad.loadAddress(r.data, _advance(r, 20));
-    }
-
-    function readBytes32(Reader memory r) internal pure returns (bytes32) {
-        return LibLoad.loadWord(r.data, _advance(r, 32));
-    }
-
-    /// @notice Advances the cursor by `size` bytes without reading.
-    function skip(Reader memory r, uint256 size) internal pure {
-        _advance(r, size);
-    }
-
     /// @notice Number of unread bytes left in the buffer.
     function remaining(Reader memory r) internal pure returns (uint256) {
         unchecked {
@@ -66,13 +28,55 @@ library PackedReader {
         }
     }
 
-    /// @notice True once every byte has been consumed.
+    /// @notice True once every byte of the buffer has been consumed.
     function isDone(Reader memory r) internal pure returns (bool) {
         return r.cursor == r.data.length;
     }
 
-    /// @notice Reverts if any bytes are left unread.
-    function finish(Reader memory r) internal pure {
-        LibBounds.checkExhausted(r.data.length, r.cursor);
+    /// @notice Advances the cursor by `n` bytes without decoding them.
+    function skip(Reader memory r, uint256 n) internal pure {
+        _advance(r, n);
+    }
+
+    function readUint8(Reader memory r) internal pure returns (uint8) {
+        return uint8(_readUint(r, 1));
+    }
+
+    function readUint16(Reader memory r) internal pure returns (uint16) {
+        return uint16(_readUint(r, 2));
+    }
+
+    function readUint32(Reader memory r) internal pure returns (uint32) {
+        return uint32(_readUint(r, 4));
+    }
+
+    function readUint256(Reader memory r) internal pure returns (uint256) {
+        return _readUint(r, 32);
+    }
+
+    function readAddress(Reader memory r) internal pure returns (address) {
+        return address(uint160(_readUint(r, 20)));
+    }
+
+    function readBytes32(Reader memory r) internal pure returns (bytes32) {
+        uint256 start = _advance(r, 32);
+        return LibLoad.word(r.data, start);
+    }
+
+    // ---------------------------------------------------------------------
+    // Internal plumbing
+    // ---------------------------------------------------------------------
+
+    /// @dev Validates that `size` bytes are available, moves the cursor past
+    ///      them and returns the offset where they begin.
+    function _advance(Reader memory r, uint256 size) private pure returns (uint256 start) {
+        start = r.cursor;
+        r.cursor = LibBounds.end(start, size, r.data.length);
+    }
+
+    /// @dev Reads a big-endian unsigned integer of `size` bytes (1..32).
+    function _readUint(Reader memory r, uint256 size) private pure returns (uint256) {
+        uint256 start = _advance(r, size);
+        return LibLoad.uintN(r.data, start, size);
     }
 }
