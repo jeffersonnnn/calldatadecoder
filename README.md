@@ -1,23 +1,54 @@
 # calldatadecoder
 
-A lightweight Solidity library (`PackedReader`) and helper contract (`CalldataDecoder`) for decoding tightly packed byte payloads into typed `uint`, `address`, and `bytes32` values on-chain. It provides bounds checking and requires no hand-written assembly in your contracts.
+A lightweight Solidity library and helper contract that parses **packed** calldata blobs
+(`abi.encodePacked`-style, no padding) into typed fields on-chain.
 
-Packed payloads, such as those produced by `abi.encodePacked` or by off-chain batchers and oracles, are much smaller than standard ABI encoding. Smaller payloads mean cheaper calldata.
+Packed payloads are significantly smaller than standard ABI encoding, which lowers calldata
+cost on L1 and L2s. This project provides the tooling to read them back safely.
 
 ## Features
 
-- **Cursor reader**: reads `uint8/16/32/256`, `address`, and `bytes32` values in sequence. Every read is bounds-checked.
-- **Schema mode**: describes a payload layout as one byte per field. The full length is validated before any decoding happens.
-- **Foundry tests**: fuzz tests check results against `abi.decode`, and benchmarks compare gas and calldata cost.
+- **Cursor-based reader** - sequentially extracts `uint8`, `uint16`, `uint32`, `uint256`,
+  `address` and `bytes32` values with bounds checking on every read.
+- **Schema descriptor mode** - describe the expected layout once, validate the total payload
+  length up front, then decode without per-field length surprises.
+- **Calldata and memory variants** - `CalldataReader` works directly on `bytes calldata`
+  without copying, `PackedReader` works on `bytes memory`.
+- **Typed errors** - all failures revert with custom errors defined in
+  `src/errors/DecoderErrors.sol`.
+- **Tested against `abi.decode`** - fuzz tests confirm that decoded values match the
+  reference encoder for arbitrary inputs.
+
+## Layout
+
+```
+src/
+  CalldataDecoder.sol          helper contract exposing decode entry points
+  PackedReader.sol             memory cursor reader
+  PackedSchema.sol             schema descriptor + length validation
+  errors/DecoderErrors.sol     shared custom errors
+  interfaces/ICalldataDecoder.sol
+  libraries/
+    CalldataReader.sol         zero-copy calldata cursor reader
+    LibBounds.sol              bounds / overflow checks
+    LibLoad.sol                low-level assembly loads
+    LibSlice.sol               sub-range slicing helpers
+  types/FieldKind.sol          enum of supported field kinds
+test/
+  utils/PackedBuilder.sol      helper for building packed fixtures
+  *.t.sol                      unit, fuzz and gas tests
+```
 
 ## Installation
 
-Requires [Foundry](https://book.getfoundry.sh/getting-started/installation).
-
 ```bash
-git clone <repo-url> calldatadecoder && cd calldatadecoder
-forge install foundry-rs/forge-std --no-commit
-forge build
+forge install <your-org>/calldatadecoder
+```
+
+Then add a remapping:
+
+```
+calldatadecoder/=lib/calldatadecoder/src/
 ```
 
 ## Usage
@@ -25,49 +56,61 @@ forge build
 ### Cursor reader
 
 ```solidity
-import {PackedReader} from "src/PackedReader.sol";
+import {PackedReader} from "calldatadecoder/PackedReader.sol";
 
-contract Settlement {
-    using PackedReader for PackedReader.Cursor;
+function handle(bytes memory payload) external {
+    PackedReader.Reader memory r = PackedReader.init(payload);
 
-    function settle(bytes calldata payload) external {
-        PackedReader.Cursor memory c = PackedReader.from(payload);
-        address maker  = c.readAddress();   // 20 bytes
-        uint256 amount = c.readUint256();   // 32 bytes
-        uint32 expiry  = c.readUint32();    //  4 bytes
-        c.requireFullyConsumed();           // reject trailing bytes
-        // ...
-    }
+    uint8 action = r.readUint8();
+    address target = r.readAddress();
+    uint256 amount = r.readUint256();
+
+    // Reverts if trailing bytes remain
+    r.assertConsumed();
 }
 ```
 
+Each read advances the cursor by the exact width of the type (1, 2, 4, 20 or 32 bytes).
+Reading past the end of the buffer reverts with `OutOfBounds`.
+
 ### Schema mode
 
-A schema is a `bytes` string with one `FieldType` per byte:
-
-| Code | Type    | Size |
-|------|---------|------|
-| 0    | uint8   | 1    |
-| 1    | uint16  | 2    |
-| 2    | uint32  | 4    |
-| 3    | uint256 | 32   |
-| 4    | address | 20   |
-| 5    | bytes32 | 32   |
+When the layout is fixed, validate it once before decoding:
 
 ```solidity
-bytes memory schema = hex"040302"; // address, uint256, uint32
-bytes32[] memory v = PackedReader.decodeWithSchema(payload, schema);
-address maker = address(uint160(uint256(v[0])));
+import {PackedSchema} from "calldatadecoder/PackedSchema.sol";
+import {FieldKind} from "calldatadecoder/types/FieldKind.sol";
+
+FieldKind[] memory schema = new FieldKind[](3);
+schema[0] = FieldKind.Uint8;
+schema[1] = FieldKind.Address;
+schema[2] = FieldKind.Uint256;
+
+// Reverts with LengthMismatch if payload.length != 53
+PackedSchema.validate(schema, payload);
 ```
 
-In the returned array, integer and address values are right-aligned, and `bytes32` values are returned unchanged.
+### Calldata (zero-copy)
 
-## Testing
+For external functions receiving `bytes calldata`, prefer `CalldataReader` to avoid copying
+the payload into memory.
+
+## Security notes
+
+- Packed encoding is **not self-describing**. Both sides must agree on the layout; use
+  schema mode whenever the format is fixed.
+- Dynamic types (strings, arrays) are intentionally unsupported in the cursor API. Use
+  `LibSlice` with an explicit length prefix if you need them.
+- The library has not been audited. Review before using in production.
+
+## Development
 
 ```bash
-forge test                     # run unit and fuzz tests
-forge test -vv --mt Gas        # print gas / calldata benchmarks
-forge test --gas-report        # gas report for CalldataDecoder
+forge build
+forge test                     # default profile, 512 fuzz runs
+FOUNDRY_PROFILE=ci forge test  # 10k fuzz runs
+forge test --gas-report        # compare against abi.decode baselines
+forge fmt                      # format sources
 ```
 
 ## License

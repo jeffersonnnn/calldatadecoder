@@ -14,20 +14,18 @@ optimizer = true
 optimizer_runs = 10_000
 via_ir = false
 
-# Report gas for every contract so the decoder vs abi.decode
-# benchmarks are visible with `forge test --gas-report`.
-gas_reports = ["*"]
+# Surface gas usage for the helper contract when running `forge test --gas-report`
+gas_reports = ["CalldataDecoder"]
 
-# Treat compiler warnings as errors in CI-like runs.
-deny_warnings = false
+# Fail loudly on any compiler warning so regressions are caught early
+deny_warnings = true
 
 [profile.default.fuzz]
-runs = 1_024
+runs = 512
 max_test_rejects = 65_536
-seed = "0x0dec0de"
+seed = "0xca11da7a"
 
 [profile.ci]
-deny_warnings = true
 verbosity = 3
 
 [profile.ci.fuzz]
@@ -44,11 +42,7 @@ line_length = 100
 tab_width = 4
 bracket_spacing = false
 int_types = "long"
-multiline_func_header = "attributes_first"
 quote_style = "double"
 number_underscore = "thousands"
-hex_underscore = "remove"
-single_line_statement_blocks = "preserve"
-wrap_comments = true
+multiline_func_header = "params_first"
 sort_imports = true
-ignore = ["lib/**"]
